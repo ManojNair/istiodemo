@@ -1,0 +1,78 @@
+
+# Check NAP Status
+kubectl get events -A --field-selector source=karpenter -w
+
+
+k api-resources --api-group=constraints.gatekeeper.sh | select-string latest
+k get k8sazurev1containernolatestimage.constraints.gatekeeper.sh -o yaml
+
+kubectl get mutatingwebhookconfigurations
+
+
+
+kubectl -n staging annotate deploy/<your-app> sidecar.istio.io/inject="true" --overwrite
+kubectl -n staging rollout restart deploy/<your-app>
+kubectl -n staging get pods -l app=<your-app> -o jsonpath='{range .items[*]}{.metadata.name}{" -> "}{range .spec.containers[*]}{.name}{" "}{end}{"\n"}{end}'
+
+https://learn.microsoft.com/en-us/azure/aks/istio-cni
+
+Perfect—since you’re on the **AKS Istio add-on**, the clean fix is to turn on the add-on’s **Istio CNI** so pods no longer need the privileged `istio-init` (which was blocked by your ValidatingAdmissionPolicy for `NET_ADMIN/NET_RAW`). Here’s the exact, minimal set of commands.
+
+# Enable Istio CNI on the AKS Istio add-on
+
+```bash
+# (1) Make sure you have the latest CLI (and aks-preview if prompted by docs)
+az --version
+az extension add --name aks-preview --upgrade
+
+# (2) Optional: if your subscription requires it (per doc), register the preview
+az feature register --namespace "Microsoft.ContainerService" --name "IstioCNIPreview"
+az feature show --namespace "Microsoft.ContainerService" --name "IstioCNIPreview" --query properties.state -o tsv
+
+# (3) Enable Istio CNI for your cluster
+az aks mesh enable-istio-cni -g <RG> -n <CLUSTER>
+```
+
+This switches the proxy redirection from the per-pod `istio-init` to a node-level CNI agent. ([Microsoft Learn][1])
+
+# Verify it’s running
+
+```bash
+# Get cluster creds if needed
+az aks get-credentials -g <RG> -n <CLUSTER>
+
+# You should see the CNI DaemonSet in aks-istio-system
+kubectl -n aks-istio-system get ds
+# expect something like:
+# azure-service-mesh-istio-cni-addon-node  DESIRED=... READY=...
+```
+
+([Microsoft Learn][2])
+
+# Roll your workloads and confirm no privileged init container is used
+
+```bash
+# restart the workload in the revisioned ns (yours is staging with istio.io/rev=asm-1-26)
+kubectl -n staging rollout restart deploy/<your-app>
+
+# check init containers and containers on new pods
+kubectl -n staging get pods -l app=<your-app> -o jsonpath='{range .items[*]}{.metadata.name}{" -> init: "}{range .spec.initContainers[*]}{.name}{" "}{end}{" | containers: "}{range .spec.containers[*]}{.name}{" "}{end}{"\n"}{end}'
+
+# you should see 'istio-validation' (minimal, drops ALL caps) and 'istio-proxy',
+# and NOT 'istio-init'
+```
+
+With CNI enabled, Istio uses a lightweight `istio-validation` init container (no NET_ADMIN/NET_RAW) and the **ValidatingAdmissionPolicy will no longer block your pods**. ([Microsoft Learn][2])
+
+---
+
+## If you can’t enable CNI (policy/preview constraints)
+
+Plan B is a **tightly scoped exception** in your admission policy (or Azure Policy exemption) that allows `NET_ADMIN`/`NET_RAW` **only** for container `istio-init` (and ideally only in the target namespace or for `istio.io/rev=asm-1-26`). But the recommended path on AKS is to enable the CNI as above. ([Istio][3])
+
+Want me to paste a quick one-liner to prove injection works in `staging` (server-side dry-run that shows `istio-proxy` and no `istio-init`) once you flip CNI on?
+
+[1]: https://learn.microsoft.com/en-us/cli/azure/aks/mesh?view=azure-cli-latest "az aks mesh | Microsoft Learn"
+[2]: https://learn.microsoft.com/en-us/azure/aks/istio-cni "Enable Istio CNI for Istio-based service mesh add-on for Azure Kubernetes Service - Azure Kubernetes Service | Microsoft Learn"
+[3]: https://istio.io/latest/docs/setup/additional-setup/cni/?utm_source=chatgpt.com "Install the Istio CNI node agent"
+

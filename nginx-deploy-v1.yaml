@@ -1,0 +1,35 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx-deployment
+  namespace: staging
+  labels:
+    app: nginx-deployment
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: nginx-deployment
+      version: v1
+  template:
+    metadata:
+      labels:
+        app: nginx-deployment
+        version: v1
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app
+                  operator: In
+                  values: [nginx-deployment]
+              topologyKey: kubernetes.io/hostname
+      containers:
+      - name: nginx
+        image: manojnair/myapp:v1
+        ports:
+        - containerPort: 80
